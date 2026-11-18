@@ -1,0 +1,63 @@
+name: alpha-pulse
+
+x-app: &app
+  build: .
+  image: alpha-pulse:local
+  hostname: alpha-pulse             # The Moomoo CLI derives its token key from hostname and user in containers.
+  env_file: [.env]
+  environment:
+    AP_DB: ${AP_DB:-/data/alpha_pulse.db}
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+
+services:
+  api:
+    <<: *app
+    ports: ["127.0.0.1:8080:8080"]     # Dashboard and agent MCP. Never bind this publicly.
+    volumes:
+      - ap-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/healthz')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  engine:
+    <<: *app
+    profiles: [live]                   # Starts only with --profile live.
+    command: ["python", "-m", "alpha_pulse.cli", "run", "--interval", "120", "--ingest-every", "900"]
+    volumes:
+      - ap-data:/data
+      - ./inbox:/data/inbox            # Drop research exports here.
+      - moomoo-auth:/home/pulse/.moomoo
+    depends_on:
+      api: {condition: service_healthy}
+
+  tools:
+    <<: *app
+    profiles: [tools]                  # One-off commands: docker compose run --rm tools <command>
+    restart: "no"
+    entrypoint: ["python", "-m", "alpha_pulse.cli"]
+    command: ["verify"]
+    volumes:
+      - ap-data:/data
+      - ./inbox:/data/inbox
+      - moomoo-auth:/home/pulse/.moomoo
+      - ./export:/export
+
+  moomoo:
+    <<: *app
+    profiles: [tools]                  # docker compose run --rm moomoo auth login --no-browser
+    restart: "no"
+    read_only: false
+    entrypoint: ["moomoo"]
+    command: ["auth", "status"]
+    volumes:
+      - moomoo-auth:/home/pulse/.moomoo
+
+volumes:
+  ap-data:
+  moomoo-auth:

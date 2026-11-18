@@ -1,0 +1,74 @@
+# Alpha Pulse risk policy. Enforced in code by alpha_pulse/risk.py.
+# No agent can read-write this file through MCP. Changes need a human commit,
+# and `alpha-pulse freeze` records the hash in the decision ledger.
+version: 1
+
+account:
+  starting_capital: 100000
+  base_currency: USD
+  paper_only: true          # There is no code path that honours false.
+
+position:
+  max_positions: 8
+  max_position_pct: 0.15
+  max_trade_risk_pct: 0.0075
+  max_portfolio_heat_pct: 0.03   # Sum of (entry - stop) exposure. 8 x 0.75% would be 6%, above the 5% kill level.
+  min_cash_pct: 0.10
+  max_ecosystem_pct: 0.35
+  max_cluster_pct: 0.50          # Ecosystems sharing a driver, e.g. the AI capex cycle.
+  max_avg_correlation: 0.80      # Candidate vs current book, 60-day daily returns.
+  max_adv_participation: 0.01
+  min_price: 5.0
+  min_adv_usd: 20000000
+
+classification_size_multiplier:
+  compounder: 1.0
+  emerging: 0.75
+  speculative: 0.4
+  etf: 1.0
+
+# From the kickoff briefing. Confirm against the official paper-trading rules page.
+competition:
+  min_distinct_tickers: 3
+  max_single_asset_pct: 0.40      # Our own 15% limit sits well inside this.
+  min_share_price: 1.0
+  min_market_cap_usd: 500000000
+  broker_max_orders_per_day: 200
+  financing_long_annual: 0.048
+  sharpe_is_the_return_metric: true
+  holiday_guards:
+    - {date: "2026-11-25", no_entries_after_et: "14:30", flatten_at_et: "15:40", why: "Thanksgiving closure follows"}
+    - {date: "2026-11-27", no_entries_after_et: "11:30", flatten_at_et: "12:40", why: "1pm ET close and end of trading window"}
+
+orders:
+  long_only: true
+  allowed_instruments: [stock, etf]
+  max_new_entries_per_day: 5
+  max_orders_per_day: 40
+  max_limit_deviation_bps: 30
+  entry_slippage_buffer_bps: 10
+  order_timeout_seconds: 300
+
+evidence:
+  min_independent_sources: 2
+  min_tier1_sources: 1
+  max_evidence_age_hours: 120
+
+data:
+  max_quote_age_seconds: 120
+  max_bar_age_days: 4
+
+events:
+  earnings_blackout_days: 2       # No new entries this close to a report.
+  unknown_earnings_size_multiplier: 0.5
+
+drawdown:
+  reduce_at: 0.025      # New sizing x reduce_multiplier
+  reduce_multiplier: 0.5
+  no_new_at: 0.04       # No new entries; exits continue
+  halt_at: 0.05         # Cancel orders, flatten, latch until a human resets
+  daily_loss_limit: 0.015
+
+reconciliation:
+  max_nav_mismatch_pct: 0.005
+  max_broker_errors_before_safe_mode: 3

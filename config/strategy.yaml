@@ -1,0 +1,75 @@
+# Ecosystem Momentum + Catalyst + Portfolio-Aware Allocation.
+# These are starting parameters to test, not a proven edge.
+version: 1
+name: ecosystem-catalyst-v1
+
+thesis: >
+  When an investment ecosystem is gaining relative strength, a company-level
+  catalyst confirmed by independent sources may be under-reacted to for several
+  sessions. Enter only if price and volume confirm and the move is not already
+  mostly priced in.
+
+invalidated_when:
+  - Benchmark-relative ecosystem strength falls below the exit threshold for two checks.
+  - The catalyst is contradicted by a tier-1 source.
+  - Price closes below the structural stop.
+  - No progress after the time stop.
+  - Strategy level: rules book trails SPY by more than 3% after 10 closed trades.
+
+weights:
+  ecosystem: 0.30
+  catalyst: 0.35
+  confirmation: 0.20
+  not_priced_in: 0.15
+
+thresholds:
+  yes_score: 60
+  wait_score: 45
+  min_ecosystem_score: 50
+  min_catalyst_score: 40
+  priced_in_atr: 3.0
+  cash_hurdle: 55            # A trade must beat holding cash.
+  swap_margin: 12            # A candidate must beat the weakest holding by this much.
+  correlation_penalty: 25
+
+indicators:
+  rs_long: 20
+  rs_short: 5
+  atr_period: 14
+  sma_period: 20
+  volume_short: 5
+  volume_long: 20
+  correlation_window: 60
+
+catalyst:
+  half_life_hours: 48
+  tier_weight: {1: 1.0, 2: 0.6, 3: 0.25}
+
+exits:
+  stop_atr: 2.0
+  trail_after_r: 2.0
+  trail_atr: 2.5
+  time_stop_sessions: 4
+  time_stop_min_r: 0.25
+  ecosystem_exit_score: 40
+  harvest_after_r: 3.0
+  harvest_fraction: 0.33
+
+# Baseline sleeve: expresses ecosystem and sector rotation through liquid ETFs.
+# It needs no news catalyst, so the system keeps trading when evidence is thin.
+etf_sleeve:
+  enabled: true
+  min_ecosystem_score: 50
+  min_confirmation: 55
+  min_rsi: 50
+  yes_score: 56
+
+agents:
+  # The CIO may tilt a score by this much. It cannot set size or bypass risk.
+  max_positive_adjustment: 10
+  max_negative_adjustment: -25
+  decision_ttl_hours: 18
+
+entry_window_et:
+  start: "09:45"
+  end: "15:30"

@@ -1,0 +1,64 @@
+# Research universe, not a list of recommendations. Every name must still earn
+# its place through the signal engine, debate and risk kernel.
+# Tradable set is US-listed common stock. HK/SG and overseas MLCC names are
+# read-through signals only.
+version: 1
+benchmarks: [SPY, QQQ]
+
+clusters:
+  ai_capex: [foundation_ai, ai_infra_power, nuclear_energy, enterprise_ai, etf_growth]
+  cyclical: [etf_cyclical]
+  defensive: [etf_defensive]
+  automation: [physical_ai, cyber_ai]
+  frontier: [space_defense, quantum]
+  healthcare: [biotech]
+
+ecosystems:
+  foundation_ai:
+    label: Foundation AI
+    members: {GOOGL: compounder, MSFT: compounder, META: compounder, AMZN: compounder}
+  ai_infra_power:
+    label: AI Infrastructure & Power
+    members: {NVDA: compounder, AVGO: compounder, AMD: compounder, MU: compounder, ANET: compounder, VRT: emerging, ETN: compounder, GEV: emerging, PWR: compounder, VSH: emerging}
+  enterprise_ai:
+    label: Enterprise AI
+    members: {NOW: compounder, CRM: compounder, SNOW: emerging, DDOG: emerging, PLTR: emerging}
+  physical_ai:
+    label: Physical AI / Robotics
+    members: {ROK: compounder, TER: compounder, ISRG: compounder, SYM: speculative}
+  space_defense:
+    label: Space & Defense
+    members: {LMT: compounder, NOC: compounder, RKLB: emerging, ASTS: speculative}
+  nuclear_energy:
+    label: Nuclear & Energy
+    members: {CEG: compounder, VST: compounder, CCJ: compounder, BWXT: compounder, LEU: speculative}
+  quantum:
+    label: Quantum
+    members: {IONQ: speculative, RGTI: speculative}
+  biotech:
+    label: Biotech & Longevity
+    members: {LLY: compounder, REGN: compounder, VRTX: compounder, CRSP: speculative}
+  cyber_ai:
+    label: Cyber AI
+    members: {CRWD: compounder, PANW: compounder}
+
+  etf_growth:
+    label: Growth ETFs
+    members: {QQQ: etf, SMH: etf}
+  etf_cyclical:
+    label: Cyclical ETFs
+    members: {IWM: etf, XLF: etf, XLI: etf, XLE: etf}
+  etf_defensive:
+    label: Defensive ETFs
+    members: {XLV: etf, XLP: etf, XLU: etf}
+
+# Monitored for evidence, never ordered.
+signal_only:
+  mlcc_read_through:
+    note: Listed outside the US/HK/SG mandate. Evidence flows to VSH and AI power names.
+    names: [Murata, Samsung Electro-Mechanics, Yageo, Taiyo Yuden, Chaozhou Three-Circle]
+    maps_to: [VSH, NVDA, VRT]
+  asia_read_through:
+    note: HK and SG names inform the morning brief only during the competition.
+    names: [HK.00700, HK.09988, SG.D05]
+    maps_to: []

@@ -1,0 +1,25 @@
+# Each source is optional. Missing keys disable that source, nothing else.
+# tier 1 = primary (filings, company, regulator); 2 = professional news; 3 = social.
+# Social can raise attention. It can never satisfy the tier-1 evidence check.
+sources:
+  edgar:      {enabled: true,  tier: 1, env: SEC_USER_AGENT, cost: free}
+  fed_rss:    {enabled: true,  tier: 1, cost: free, url: "https://www.federalreserve.gov/feeds/press_all.xml"}
+  finnhub:    {enabled: true,  tier: 2, env: FINNHUB_API_KEY, cost: free key}
+  gdelt:      {enabled: true,  tier: 2, cost: free}
+  rss:
+    enabled: true
+    tier: 2
+    cost: free
+    feeds:
+      - https://www.investing.com/rss/news_25.rss
+      - https://feeds.content.dowjones.io/public/rss/mw_topstories
+  hackernews: {enabled: true,  tier: 3, cost: free}
+  bluesky:    {enabled: false, tier: 3, env: BLUESKY_HANDLE, cost: free account}
+  x:
+    enabled: false
+    tier: 3
+    env: X_BEARER_TOKEN
+    cost: pay per read
+    max_reads_per_day: 100     # Hard cap. Confirm the current rate in your X console.
+    accounts: []               # Curated handles, without @
+  inbox:      {enabled: true,  tier: 2, cost: free}   # data/inbox/*.jsonl, *.json, *.csv
