@@ -4,6 +4,10 @@
 sources:
   edgar:      {enabled: true,  tier: 1, env: SEC_USER_AGENT, cost: free}
   fed_rss:    {enabled: true,  tier: 1, cost: free, url: "https://www.federalreserve.gov/feeds/press_all.xml"}
+  moomoo_news: {enabled: true, tier: 2, cost: free}
+  moomoo_capital: {enabled: true, tier: 2, cost: included}
+  finra_short: {enabled: true, tier: 2, cost: free}
+  fred:       {enabled: true,  tier: 1, env: FRED_API_KEY, cost: free key}
   finnhub:    {enabled: true,  tier: 2, env: FINNHUB_API_KEY, cost: free key}
   gdelt:      {enabled: true,  tier: 2, cost: free}
   rss:

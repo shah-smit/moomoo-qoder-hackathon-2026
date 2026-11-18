@@ -98,7 +98,7 @@ class CliGateway:
         return done.stdout
 
     def _exec(self, args: list[str]) -> Any:
-        allowed = args[0] == "sim" or args[0] in ("snapshot", "kline")
+        allowed = args[0] == "sim" or args[0] in ("snapshot", "kline") or args[:3] == ["capital", args[1] if len(args) > 1 else "", "--view"]
         if not allowed or any(a in ("--account-real", "--real") for a in args):
             raise PaperGuardError(f"Blocked CLI command: {args[:3]}")
         return json.loads(self.runner([self.binary, *args, "--format", "json"]) or "{}")
@@ -138,6 +138,9 @@ class CliGateway:
 
     def kline(self, symbol: str, n: int) -> list[dict]:
         return _rows(self._exec(["kline", _check_symbol(symbol), "--ktype", "2", "--num", str(min(n, 370))]), "kline_list")
+
+    def capital_history(self, symbol: str, count: int = 30) -> list[dict]:
+        return _rows(self._exec(["capital", _check_symbol(symbol), "--view", "history", "--period-type", "DAY", "--count", str(min(count, 100))]), "flow_list")
 
 
 class McpGateway:

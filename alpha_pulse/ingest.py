@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -145,6 +146,7 @@ class Ingestor:
         self.cfg, self.store, self.market = cfg, store, market
         self.http = client or httpx.Client(timeout=20, follow_redirects=True)
         self.inbox = Path(inbox or os.getenv("AP_INBOX", "data/inbox"))
+        self.pause = float(os.getenv("AP_INGEST_PAUSE", "0.15"))
 
     def _price_book(self):
         """One batched snapshot per run, instead of one broker call per news item."""
@@ -159,7 +161,7 @@ class Ingestor:
     def run(self) -> dict:
         report = {}
         prices = self._price_book()
-        for name in ("edgar", "fed_rss", "finnhub", "gdelt", "rss", "hackernews", "bluesky", "x", "inbox"):
+        for name in ("edgar", "fed_rss", "moomoo_news", "moomoo_capital", "finra_short", "fred", "finnhub", "gdelt", "rss", "hackernews", "bluesky", "x", "inbox"):
             spec = self.cfg.sources.get(name, {})
             if not spec.get("enabled"):
                 continue
@@ -188,9 +190,16 @@ class Ingestor:
             if not cik:
                 continue
             rec = self.http.get(f"https://data.sec.gov/submissions/CIK{int(cik):010d}.json", headers=headers).json()["filings"]["recent"]
+            forms_seen = 0
+            time.sleep(self.pause)
             for form, date, items, acc, doc in zip(rec["form"], rec["filingDate"], rec["items"], rec["accessionNumber"], rec["primaryDocument"]):
                 if date < cutoff:
                     break
+                if form == "4":
+                    if forms_seen < 3:
+                        forms_seen += 1
+                        out += self._form4(sym, int(cik), acc, doc, date, headers)
+                    continue
                 if form != "8-K":
                     continue
                 codes = [c.strip() for c in str(items).split(",") if c.strip() in self.ITEM_8K]
@@ -200,6 +209,117 @@ class Ingestor:
                 url = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{acc.replace('-', '')}/{doc}"
                 # An 8-K alone is neutral on direction. A second source supplies polarity unless the item is inherently negative.
                 out.append(Item("sec_edgar", 1, f"{sym} 8-K: {desc}", url, _iso(date + "T12:00:00+00:00"), [sym], pol or 0.35, mat))
+        return out
+
+    def _form4(self, sym: str, cik: int, acc: str, doc: str, date: str, headers: dict) -> list[Item]:
+        """Open-market insider buys are a signal. Sales are recorded as neutral, since many are routine."""
+        raw = doc.split("/")[-1]
+        url = f"https://www.sec.gov/Archives/edgar/data/{cik}/{acc.replace('-', '')}/{raw}"
+        time.sleep(self.pause)
+        res = self.http.get(url, headers=headers)
+        if res.status_code != 200 or not raw.endswith(".xml"):
+            return []
+        root = ET.fromstring(res.text)
+        buy = sell = 0.0
+        for t in root.iter("nonDerivativeTransaction"):
+            code, qty, px = t.findtext("transactionCoding/transactionCode"), t.findtext("transactionAmounts/transactionShares/value"), t.findtext("transactionAmounts/transactionPricePerShare/value")
+            value = float(qty or 0) * float(px or 0)
+            buy += value if code == "P" else 0
+            sell += value if code == "S" else 0
+        when = _iso(date + "T21:00:00+00:00")
+        out = []
+        if buy:
+            out.append(Item("sec_edgar", 1, f"{sym} Form 4: insider open-market purchase of ${buy:,.0f}", url, when, [sym], 0.5, 0.7))
+        if sell:
+            out.append(Item("sec_edgar", 1, f"{sym} Form 4: insider sale of ${sell:,.0f}", url, when, [sym], 0.0, 0.3))
+        return out
+
+    def fetch_moomoo_news(self, spec) -> list[Item]:
+        out = []
+        for sym in self.cfg.tradable:
+            if self.cfg.members[sym]["classification"] == "etf":
+                continue
+            time.sleep(self.pause)
+            data = self.http.get("https://ai-news-search.moomoo.com/news_search", headers={"User-Agent": "moomoo-news-search/0.0.2 (Skill)"},
+                                 params={"keyword": sym, "size": 5, "news_type": 1, "lang": "en", "sort_type": 2}).json()
+            if data.get("code") != 0:
+                continue
+            names = [sym.lower(), *ALIASES.get(sym, [])]
+            for r in data.get("data") or []:
+                title = clean(r.get("title", ""))
+                if not any(re.search(rf"\b{re.escape(n)}\b", title.lower()) for n in names):
+                    continue            # Search matches can be loose. Keep only items naming the company.
+                automated = title.lower().startswith("options whale alert")
+                stamp = float(r.get("publish_time") or 0)
+                out.append(Item("moomoo_news", 3 if automated else spec["tier"], title, r.get("url", ""),
+                                datetime.fromtimestamp(stamp / (1000 if stamp > 1e11 else 1), timezone.utc) if stamp else None, [sym], 0.0 if automated else None, 0.3 if automated else None))
+        return out
+
+    def _once_daily(self, name: str) -> bool:
+        key, today = f"last_run:{name}", datetime.now(timezone.utc).date().isoformat()
+        if self.store.get(key) == today:
+            return False
+        self.store.set(key, today)
+        return True
+
+    def fetch_moomoo_capital(self, spec) -> list[Item]:
+        gw = getattr(self.market, "gw", None)
+        if gw is None or not hasattr(gw, "capital_history") or not self._once_daily("moomoo_capital"):
+            return []
+        out, today = [], datetime.now(timezone(timedelta(hours=-5))).date()
+        for sym in self.cfg.tradable:
+            time.sleep(self.pause)
+            try:
+                rows = sorted(gw.capital_history(f"US.{sym}", 30), key=lambda r: r.get("capital_flow_item_time", 0))
+            except Exception:
+                continue
+            day = lambda r: datetime.fromtimestamp(r["capital_flow_item_time"] / 1000, timezone(timedelta(hours=-5))).date()
+            flows = [(day(r), float(r["main_in_flow"])) for r in rows if "main_in_flow" in r and "capital_flow_item_time" in r and day(r) < today]
+            if len(flows) < 10:
+                continue
+            vals = [v for _, v in flows]
+            sign, streak = (1 if vals[-1] > 0 else -1), 0
+            for v in reversed(vals):
+                if v * sign <= 0:
+                    break
+                streak += 1
+            mean, sd = sum(vals[:-1]) / (len(vals) - 1), (sum((v - sum(vals[:-1]) / (len(vals) - 1)) ** 2 for v in vals[:-1]) / (len(vals) - 1)) ** 0.5
+            z = (vals[-1] - mean) / sd if sd else 0
+            if streak >= 3 or abs(z) >= 2:
+                word = "inflow" if sign > 0 else "outflow"
+                out.append(Item("moomoo_capital", spec["tier"], f"{sym} capital flow on {flows[-1][0]}: large-order net ${vals[-1] / 1e6:,.0f}M, 5-day ${sum(vals[-5:]) / 1e6:,.0f}M, {streak}-session {word} streak",
+                                f"moomoo://capital/{sym}/{flows[-1][0]}", datetime.combine(flows[-1][0], datetime.min.time(), timezone.utc) + timedelta(hours=21), [sym], 0.0, 0.5))
+        return out
+
+    def fetch_finra_short(self, spec) -> list[Item]:
+        """Daily short-sale volume. High readings are context, since much of it is market making."""
+        if not self._once_daily("finra_short"):
+            return []
+        for back in range(1, 6):
+            day = datetime.now(timezone.utc).date() - timedelta(days=back)
+            url = f"https://cdn.finra.org/equity/regsho/daily/CNMSshvol{day:%Y%m%d}.txt"
+            res = self.http.get(url)
+            if res.status_code == 200 and "|" in res.text:
+                out = []
+                for r in csv.DictReader(res.text.splitlines(), delimiter="|"):
+                    sym = r.get("Symbol")
+                    if sym in self.cfg.members and float(r.get("TotalVolume") or 0) > 0:
+                        ratio = float(r["ShortVolume"]) / float(r["TotalVolume"])
+                        if ratio >= 0.6:
+                            out.append(Item("finra", spec["tier"], f"{sym} short-sale volume {ratio:.0%} of reported volume on {day}", url, datetime.combine(day, datetime.min.time(), timezone.utc) + timedelta(hours=22), [sym], 0.0, 0.3))
+                return out
+        return []
+
+    def fetch_fred(self, spec) -> list[Item]:
+        series = {"DFF": "Fed funds rate", "DGS10": "10-year Treasury yield", "T10Y2Y": "10-year minus 2-year Treasury spread", "BAMLH0A0HYM2": "High-yield credit spread",
+                  "VIXCLS": "VIX", "CPIAUCSL": "CPI index", "UNRATE": "Unemployment rate"}
+        out = []
+        for sid, label in series.items():
+            time.sleep(self.pause)
+            rows = self.http.get("https://api.stlouisfed.org/fred/series/observations", params={"series_id": sid, "api_key": os.environ["FRED_API_KEY"], "file_type": "json", "sort_order": "desc", "limit": 5}).json().get("observations", [])
+            vals = [r for r in rows if r.get("value") not in (None, ".")]
+            if len(vals) >= 2:
+                out.append(Item("fred", 1, f"Macro: {label} {vals[0]['value']} on {vals[0]['date']}, previous {vals[1]['value']}", f"https://fred.stlouisfed.org/series/{sid}", _iso(vals[0]["date"] + "T12:00:00+00:00"), [], 0.0, 0.5))
         return out
 
     def fetch_fed_rss(self, spec) -> list[Item]:

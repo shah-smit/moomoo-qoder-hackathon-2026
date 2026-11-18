@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import threading
 import time
 from dataclasses import asdict
 
@@ -87,10 +88,17 @@ def main(argv=None) -> int:
         print(json.dumps(engine.cycle(), indent=2)); return 0
     from .ingest import Ingestor
     ingestor, last_ingest, briefed = Ingestor(cfg, store, engine.market), 0.0, None
+    worker = None
+    def safe_ingest():
+        try:
+            ingestor.run()
+        except Exception as exc:
+            store.append("ingest_error", {"error": type(exc).__name__})
     while True:
         try:
-            if time.time() - last_ingest >= a.ingest_every:
-                ingestor.run(); last_ingest = time.time()
+            # News runs beside the trading loop, so a slow source can never delay a stop.
+            if time.time() - last_ingest >= a.ingest_every and not (worker and worker.is_alive()):
+                worker = threading.Thread(target=safe_ingest, daemon=True); worker.start(); last_ingest = time.time()
             print(json.dumps(engine.cycle()), flush=True)
             if not is_market_open(engine.market.now()) and briefed != store.get("session"):
                 write_brief(store, reports); briefed = store.get("session")

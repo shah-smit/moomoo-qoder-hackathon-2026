@@ -408,3 +408,61 @@ def test_orders_in_the_same_cycle_count_toward_every_limit(tmp_path):
         for o in st.rows("SELECT symbol,qty,limit_price FROM orders WHERE side='BUY'"):
             eco = CFG.members[o["symbol"]]["ecosystem"]; by[eco] = by.get(eco, 0) + o["qty"] * o["limit_price"]
         assert all(v <= 100000 * p["max_ecosystem_pct"] * 1.02 for v in by.values())
+
+
+def test_new_sources_parse_real_formats(tmp_path, monkeypatch):
+    monkeypatch.setenv("AP_INGEST_PAUSE", "0"); monkeypatch.setenv("FRED_API_KEY", "k"); monkeypatch.setenv("SEC_USER_AGENT", "t t@example.com")
+    form4 = "<ownershipDocument><nonDerivativeTable><nonDerivativeTransaction><transactionCoding><transactionCode>P</transactionCode></transactionCoding><transactionAmounts><transactionShares><value>100</value></transactionShares><transactionPricePerShare><value>50</value></transactionPricePerShare></transactionAmounts></nonDerivativeTransaction></nonDerivativeTable></ownershipDocument>"
+    today = datetime.now(timezone.utc).date().isoformat()
+    def handler(req):
+        u = str(req.url)
+        if "news_search" in u:
+            sym = req.url.params["keyword"]
+            rows = [{"title": f"Options Whale Alert: Bullish call on $<em>{sym}</em>", "publish_time": "1794955202", "url": "https://m/1"}, {"title": "Unrelated market story", "publish_time": "1794955202", "url": "https://m/2"}] if sym == "NVDA" else []
+            return httpx.Response(200, json={"code": 0, "data": rows})
+        if "stlouisfed" in u:
+            return httpx.Response(200, json={"observations": [{"date": "2026-11-17", "value": "4.1"}, {"date": "2026-11-16", "value": "."}, {"date": "2026-11-14", "value": "4.0"}]})
+        if "company_tickers" in u:
+            return httpx.Response(200, json={"0": {"ticker": "NVDA", "cik_str": 1045810}})
+        if "submissions" in u:
+            return httpx.Response(200, json={"filings": {"recent": {"form": ["4"], "filingDate": [today], "items": [""], "accessionNumber": ["0001-26-1"], "primaryDocument": ["xslF345X05/f4.xml"]}}})
+        if u.endswith("f4.xml"):
+            assert "xsl" not in u
+            return httpx.Response(200, text=form4)
+        return httpx.Response(404)
+    g = Ingestor(CFG, Store(tmp_path / "n.db"), client=httpx.Client(transport=httpx.MockTransport(handler)))
+    news = g.fetch_moomoo_news({"tier": 2})
+    assert len(news) == 1 and news[0].tier == 3 and news[0].polarity == 0.0 and news[0].tickers == ["NVDA"]
+    assert g.fetch_fred({})[0].title.startswith("Macro: Fed funds rate 4.1")
+    f4 = g.fetch_edgar({})
+    assert f4[0].polarity == 0.5 and f4[0].source == "sec_edgar" and "$5,000" in f4[0].title
+
+
+def test_social_cannot_flip_net_evidence(tmp_path):
+    from alpha_pulse.signals import evidence_for
+    st = Store(tmp_path / "s.db")
+    add_item(CFG, st, Item("x", 3, "NVDA fraud rumour", "u", NOW, ["NVDA"], -1, 1), now=NOW)
+    assert evidence_for(CFG, st, "NVDA", NOW).net_polarity == 0
+
+
+def test_capital_flow_and_short_volume_are_context_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("AP_INGEST_PAUSE", "0")
+    start = int(datetime(2026, 10, 1, 5, tzinfo=timezone.utc).timestamp() * 1000)
+    calls = []
+    def run(argv):
+        calls.append(argv)
+        rows = [{"capital_flow_item_time": start + i * 86400000, "main_in_flow": 1e6 if i < 12 else -5e8} for i in range(16)]
+        return json.dumps({"flow_list": rows, "next_time": 1})
+    g = CliGateway("SIM1", "moomoo", run)
+    class M: gw = g
+    day = (datetime.now(timezone.utc).date() - timedelta(days=1)).strftime("%Y%m%d")
+    text = f"Date|Symbol|ShortVolume|ShortExemptVolume|TotalVolume|Market\n{day}|NVDA|70|0|100|B\n{day}|MSFT|40|0|100|B\n"
+    http = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, text=text)))
+    i = Ingestor(CFG, Store(tmp_path / "f.db"), M(), http)
+    items = i.fetch_moomoo_capital({"tier": 2})
+    assert items and items[0].polarity == 0.0 and "4-session outflow streak" in items[0].title and calls[0][1:4] == ["capital", "US.AAPL", "--view"] or calls[0][1] == "capital"
+    assert i.fetch_moomoo_capital({"tier": 2}) == [], "runs once a day"
+    short = i.fetch_finra_short({"tier": 2})
+    assert [x.tickers for x in short] == [["NVDA"]] and short[0].polarity == 0.0
+    with pytest.raises(PaperGuardError):
+        g._exec(["capital"])

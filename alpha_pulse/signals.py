@@ -50,6 +50,24 @@ def rsi(b: Bars, n: int = 14) -> float:
     return 100.0 if loss == 0 else float(100 - 100 / (1 + gain / loss))
 
 
+def _ema(values: np.ndarray, span: int) -> np.ndarray:
+    out, k = [float(values[0])], 2 / (span + 1)
+    for v in values[1:]:
+        out.append(float(v) * k + out[-1] * (1 - k))
+    return np.array(out)
+
+
+def technicals(b: Bars, last: float) -> dict:
+    """Own replacement for vendor technical alerts. Information for agents, not a score input."""
+    c = np.r_[np.array(b.close, float), last]
+    hist = _ema(c, 12) - _ema(c, 26)
+    hist = hist - _ema(hist, 9)
+    w = c[-20:]
+    width = 2 * w.std() or 1
+    return {"rsi": round(rsi(b), 1), "macd_hist": round(float(hist[-1]), 3), "macd_cross": "up" if hist[-2] <= 0 < hist[-1] else "down" if hist[-2] >= 0 > hist[-1] else "none",
+            "bollinger_z": round(float((last - w.mean()) / (width / 2)), 2), "above_50d": bool(last > c[-50:].mean())}
+
+
 def clamp(x: float, lo: float = 0, hi: float = 100) -> float:
     return float(max(lo, min(hi, x)))
 
@@ -82,7 +100,8 @@ def evidence_for(cfg: Config, store: Store, symbol: str, now: datetime) -> Evide
             continue
         weight = c["tier_weight"][r["tier"]] * 0.5 ** (age / c["half_life_hours"])
         total += weight * r["polarity"] * r["materiality"]
-        net += r["polarity"]
+        if r["tier"] <= 2:      # Social chatter cannot turn a thesis negative or positive.
+            net += r["polarity"]
         if r["polarity"] > 0:
             sources.add(r["source"])
             if r["tier"] == 1:
@@ -161,7 +180,7 @@ def evaluate_symbol(cfg: Config, store: Store, symbol: str, bars: Bars, last: fl
             why.append(f"score {score:.0f} below {e['yes_score']}")
         stop = stop_price(cfg, last, a)
         parts = {"ecosystem": round(eco_score, 1), "catalyst": 0.0, "confirmation": round(conf, 1), "not_priced_in": 100.0, "atr_move": 0.0,
-                 "volume_ratio": round(float(vol_ratio), 2), "rs_10d": round(rs, 4), "rsi": round(strength, 1)}
+                 "volume_ratio": round(float(vol_ratio), 2), "rs_10d": round(rs, 4), **technicals(bars, last)}
         inval = f"Close below {stop:.2f}, or {eco.get('label', info['ecosystem'])} score under {st['exits']['ecosystem_exit_score']}."
         return Candidate(symbol, info["ecosystem"], "etf", label, round(score, 1), round(score, 1), parts, why, last, round(a, 3), stop, [], inval)
     reasons = []
@@ -180,6 +199,6 @@ def evaluate_symbol(cfg: Config, store: Store, symbol: str, bars: Bars, last: fl
         reasons.append(f"score {score:.0f} below {th['yes_score']}")
     stop = stop_price(cfg, last, a)
     inval = f"Close below {stop:.2f}, or {eco.get('label', info['ecosystem'])} score under {st['exits']['ecosystem_exit_score']}, or the catalyst is contradicted by a primary source."
-    parts = {"ecosystem": round(eco_score, 1), "catalyst": round(ev.score, 1), "confirmation": round(conf, 1), "not_priced_in": round(not_priced, 1),
+    parts = {**technicals(bars, last), "ecosystem": round(eco_score, 1), "catalyst": round(ev.score, 1), "confirmation": round(conf, 1), "not_priced_in": round(not_priced, 1),
              "atr_move": round(atr_move, 2), "volume_ratio": round(float(vol_ratio), 2), "rs_10d": round(rs, 4)}
     return Candidate(symbol, info["ecosystem"], info["classification"], label, round(score, 1), round(score, 1), parts, reasons, last, round(a, 3), stop, ev.ids, inval)
