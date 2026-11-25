@@ -5,3 +5,4 @@ __pycache__/
 *.pyc
 .pytest_cache/
 qoder/agent_ids.json
+.env.tunnel
