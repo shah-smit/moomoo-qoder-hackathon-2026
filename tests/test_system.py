@@ -1,3 +1,4 @@
+import os
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -276,6 +277,8 @@ def _provision():
 
 def test_qoder_setup_and_run_flow(tmp_path, monkeypatch, capsys):
     mod = _provision(); mod.STATE = tmp_path / "ids.json"
+    for k in [k for k in os.environ if k.startswith("QODER_MODEL_")]:
+        monkeypatch.delenv(k)          # Live .env model overrides must not change the default-roster check.
     monkeypatch.setenv("ALPHA_PULSE_MCP_URL", "https://x.example/mcp/"); monkeypatch.setenv("AP_MCP_TOKEN", "secret-token-value"); monkeypatch.setenv("QODER_ENV_ID", "env_1")
     sent = []
     def handler(req):
@@ -847,3 +850,30 @@ def test_no_reentry_after_a_time_stop(tmp_path):
     st.x(f"INSERT INTO trades({cols}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", ("XLU", "etf_defensive", 1, 43, 42, -1, -0.3, "stop", "T", "2026-11-18T15:00:00+00:00", "2026-11-23T15:00:00+00:00", "none"))
     st.x(f"INSERT INTO trades({cols}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", ("XLP", "etf_defensive", 1, 91, 89, -1, -0.4, "time", "T", "2026-11-18T15:00:00+00:00", "2026-11-20T15:00:00+00:00", "none"))
     assert e._cooldown() == {"ANT"}, "time exits in the last two sessions only; stop exits may re-enter on a new setup"
+
+
+# ---- Slack notifier ---------------------------------------------------------------------------
+def test_notifier_reports_events_brief_and_never_replays_history(tmp_path):
+    from alpha_pulse.notify import run, brief, due_briefs
+    st = Store(tmp_path / "n.db"); st.set("session", "2026-11-25")
+    st.append("fill", {"side": "BUY", "qty": 10, "price": 100.0, "purpose": "entry"}, "OLD")
+    posted = []
+    class FakeSlack:
+        def post(self, text): posted.append(text); return True
+    t = [datetime(2026, 11, 25, 13, 40, tzinfo=timezone.utc)]          # 21:40 SGT
+    def tick(_): t[0] += timedelta(minutes=1)
+    st.append("fill", {"side": "BUY", "qty": 23, "price": 86.6, "purpose": "entry"}, "ANT")
+    run(st, FakeSlack(), ["21:45"], clock=lambda: t[0], sleep=tick, loops=1)
+    assert "online" in posted[0] and len(posted) == 1, "history before start is not replayed"
+    st.append("fill", {"side": "SELL", "qty": 23, "price": 88.8, "purpose": "time"}, "ANT")
+    st.append("cycle_error", {"x": 1}, None)
+    st.x("INSERT INTO cio_decisions(symbol,session,label) VALUES('PANW','2026-11-25','YES')")
+    st.append("risk_verdict", {"approved": False, "failures": ["primary_evidence"]}, "PANW")
+    st.append("risk_verdict", {"approved": False, "failures": ["primary_evidence"]}, "PANW")
+    st.append("risk_verdict", {"approved": False, "failures": ["cash_hurdle"]}, "XLU")
+    run(st, FakeSlack(), ["21:45"], clock=lambda: t[0], sleep=tick, loops=8)
+    body = "\n".join(posted[1:])
+    assert "SELL 23 ANT" in body and body.count("vetoed PANW") == 1 and "XLU" not in body.split("brief")[0]
+    assert "*Alpha Pulse brief*" in body and "ledger verified" in body, "the 21:45 SGT brief went out once"
+    assert body.count("*Alpha Pulse brief*") == 1
+    assert due_briefs(datetime(2026, 11, 25, 21, 30, tzinfo=timezone.utc), ["05:30"], set()), "05:30 SGT = 21:30 UTC"

@@ -63,6 +63,13 @@ services:
     volumes:
       - ap-data:/data
 
+  notifier:
+    <<: *app
+    profiles: [slack]                  # Read-only Slack reports. Needs SLACK_BOT_TOKEN and SLACK_CHANNEL in .env.
+    command: ["python", "-m", "alpha_pulse.notify"]
+    volumes:
+      - ap-data:/data
+
   tools:
     <<: *app
     profiles: [tools]                  # One-off commands: docker compose run --rm tools <command>
