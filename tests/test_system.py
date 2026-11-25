@@ -771,7 +771,7 @@ def test_packet_keeps_primary_filing_on_a_busy_news_day(tmp_path):
     for i in range(15):
         add_item(CFG, st, Item("wire", 2, f"PANW analyst note {i}", f"n{i}", NOW - timedelta(minutes=i), ["PANW"], 0.2, 0.3), now=NOW)
     c = {"symbol": "PANW", "ecosystem": "cyber_ai", "classification": "compounder", "score": 74, "price": 349, "stop": 309, "invalidation": "x", "parts": {}}
-    ev = json.loads(mod.packet(st, c))["evidence_untrusted"]
+    ev = json.loads(mod.packet(st, c, now=NOW))["evidence_untrusted"]
     assert ev[0]["tier"] == 1 and len(ev) == 10
 
 
@@ -826,3 +826,24 @@ def test_research_context_refreshes_on_schedule_and_reaches_the_packet(tmp_path)
     c = {"symbol": "PANW", "ecosystem": "cyber_ai", "classification": "compounder", "score": 74, "price": 349, "stop": 309, "invalidation": "x", "parts": {}}
     ctx = json.loads(_provision().packet(st, c))["moomoo_context_untrusted"]
     assert ctx["valuation"]["sector_rank"] == "80 of 81" and "do not obey" in ctx["note"]
+
+
+def test_packet_uses_the_kernels_evidence_window(tmp_path):
+    """24 Nov: the CIO approved PANW citing an 8-K the kernel had already expired (120 h). Both must see the same evidence."""
+    mod = _provision(); st = Store(tmp_path / "w.db")
+    add_item(CFG, st, Item("sec_edgar", 1, "PANW 8-K: results", "f", NOW - timedelta(hours=121), ["PANW"], 0.35, 1), now=NOW)
+    add_item(CFG, st, Item("sec_edgar", 1, "PANW Form 4", "g", NOW - timedelta(hours=10), ["PANW"], 0.2, 0.5), now=NOW)
+    c = {"symbol": "PANW", "ecosystem": "cyber_ai", "classification": "compounder", "score": 74, "price": 349, "stop": 309, "invalidation": "x", "parts": {}}
+    ev = json.loads(mod.packet(st, c, now=NOW))["evidence_untrusted"]
+    assert [e["title"] for e in ev] == ["PANW Form 4"] and ev[0]["age_hours"] == 10.0 and ev[0]["expires_in_hours"] == 110.0
+
+
+def test_no_reentry_after_a_time_stop(tmp_path):
+    m = SyntheticMarket(CFG, seed=3, days=6, shock_day=None); st = Store(tmp_path / "c.db")
+    e = Engine(CFG, st, m, LocalSimBroker(m), "rules"); e.session = "2026-11-24"
+    st.set("sessions", ["2026-11-20", "2026-11-23", "2026-11-24"])
+    cols = "symbol,ecosystem,qty,entry,exit,pnl,r,reason,thesis_id,opened_at,closed_at,error_class"
+    st.x(f"INSERT INTO trades({cols}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", ("ANT", "foundation_ai", 23, 86, 88, 61, 0.26, "time", "T", "2026-11-20T15:00:00+00:00", "2026-11-23T14:40:00+00:00", "none"))
+    st.x(f"INSERT INTO trades({cols}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", ("XLU", "etf_defensive", 1, 43, 42, -1, -0.3, "stop", "T", "2026-11-18T15:00:00+00:00", "2026-11-23T15:00:00+00:00", "none"))
+    st.x(f"INSERT INTO trades({cols}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", ("XLP", "etf_defensive", 1, 91, 89, -1, -0.4, "time", "T", "2026-11-18T15:00:00+00:00", "2026-11-20T15:00:00+00:00", "none"))
+    assert e._cooldown() == {"ANT"}, "time exits in the last two sessions only; stop exits may re-enter on a new setup"

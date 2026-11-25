@@ -110,13 +110,21 @@ def committee_window(now) -> tuple[bool, str]:
     return True, "ok"
 
 
-def packet(store, c: dict) -> str:
+def packet(store, c: dict, now=None) -> str:
     like = f'%"{c["symbol"]}"%'
     cols = "id,source,tier,title,published_at,polarity"
+    from datetime import datetime, timedelta, timezone
+    from alpha_pulse.config import load_config
+    max_age = load_config().risk["evidence"]["max_evidence_age_hours"]
+    now = now or datetime.now(timezone.utc)
+    since = (now - timedelta(hours=max_age)).isoformat()   # The risk kernel ignores anything older; agents must see the same window.
     # Primary sources first: a busy news day must not push the 8-K out of the packet (the CIO kept citing "no primary source").
-    primary = store.rows(f"SELECT {cols} FROM evidence WHERE tickers LIKE ? AND suspect=0 AND tier=1 ORDER BY published_at DESC LIMIT 3", (like,))
-    recent = store.rows(f"SELECT {cols} FROM evidence WHERE tickers LIKE ? AND suspect=0 AND tier>1 ORDER BY published_at DESC LIMIT ?", (like, 10 - len(primary)))
+    primary = store.rows(f"SELECT {cols} FROM evidence WHERE tickers LIKE ? AND suspect=0 AND tier=1 AND published_at>=? ORDER BY published_at DESC LIMIT 3", (like, since))
+    recent = store.rows(f"SELECT {cols} FROM evidence WHERE tickers LIKE ? AND suspect=0 AND tier>1 AND published_at>=? ORDER BY published_at DESC LIMIT ?", (like, since, 10 - len(primary)))
     evidence = primary + recent
+    for e in evidence:
+        age = (now - datetime.fromisoformat(e["published_at"])).total_seconds() / 3600
+        e["age_hours"], e["expires_in_hours"] = round(age, 1), round(max_age - age, 1)
     book = store.get("portfolio", {})
     research = (store.get("research_context", {}) or {}).get(c["symbol"], {})
     moomoo = {"valuation": research.get("valuation"), "unusual_activity": research.get("unusual"),

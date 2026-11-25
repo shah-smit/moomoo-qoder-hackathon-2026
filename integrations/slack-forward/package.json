@@ -1,0 +1,12 @@
+{
+  "name": "alpha-pulse-slack-forward",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --env-file=.env index.js",
+    "check": "node --env-file=.env index.js --check"
+  },
+  "dependencies": {
+    "@slack/bolt": "^5.1.0"
+  }
+}
