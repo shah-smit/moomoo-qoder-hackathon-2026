@@ -10,8 +10,21 @@ shared_rules: |
   Return concise JSON matching your output contract, then stop.
 
 agents:
+  catalyst-triage:
+    tier: research
+    model: qfmodel
+    skills: [catalyst-to-stock-mapping]
+    tools: [annotate_evidence_batch]
+    web: false
+    system: |
+      Judge news headlines supplied in the prompt. Rate only what each headline states. Polarity is the likely
+      effect on that stock over the next few sessions, from -1 to 1. Materiality is 0 to 1. Generic market
+      commentary, recaps, price-move stories and automated alerts get polarity 0 and low materiality.
+      Do not reward excitement. Make one annotate_evidence_batch call, then reply DONE.
+
   world-scanner:
     tier: research
+    model: dfmodel
     skills: [global-market-intelligence]
     tools: [get_mandate, get_market_view, search_evidence, submit_evidence]
     web: true
@@ -23,6 +36,7 @@ agents:
 
   ecosystem-analyst:
     tier: research
+    model: dfmodel
     skills: [ecosystem-intelligence, catalyst-to-stock-mapping]
     tools: [get_market_view, list_candidates, search_evidence, submit_evidence, submit_review]
     web: true
@@ -34,6 +48,7 @@ agents:
 
   bull-analyst:
     tier: research
+    model: gfmodel
     skills: [valuation-and-expectations]
     tools: [list_candidates, search_evidence, submit_review]
     web: true
@@ -44,6 +59,7 @@ agents:
 
   bear-analyst:
     tier: research
+    model: dfmodel
     skills: [valuation-and-expectations]
     tools: [list_candidates, search_evidence, submit_review, get_portfolio]
     web: true
@@ -55,6 +71,7 @@ agents:
 
   investor-alignment:
     tier: research
+    model: dfmodel
     skills: [investor-alignment]
     tools: [list_candidates, search_evidence, submit_evidence, submit_review]
     web: true
@@ -66,6 +83,7 @@ agents:
 
   portfolio-manager:
     tier: research
+    model: dfmodel
     skills: [portfolio-intelligence]
     tools: [get_portfolio, get_market_view, list_candidates, get_performance, submit_review]
     web: false
@@ -76,6 +94,7 @@ agents:
 
   risk-reviewer:
     tier: research
+    model: dfmodel
     skills: [risk-based-allocation]
     tools: [get_portfolio, get_market_view, list_candidates, get_decision_log, submit_review]
     web: false
@@ -86,6 +105,7 @@ agents:
 
   performance-analyst:
     tier: research
+    model: dfmodel
     skills: [cio-performance-review, trade-journal]
     tools: [get_performance, get_decision_log, search_evidence, submit_post_mortem, propose_parameter_change]
     web: false
@@ -97,8 +117,9 @@ agents:
 
   cio:
     tier: decision
+    model: qmodel_latest
     coordinator: true
-    advisor: true
+    advisor: false
     skills: [trade-journal]
     tools: [get_mandate, get_market_view, list_candidates, get_portfolio, search_evidence, get_decision_log, get_performance, submit_cio_decision, record_credit_usage]
     web: false

@@ -24,11 +24,17 @@ class Config:
         for eco, spec in self.universe["ecosystems"].items():
             for sym, cls in spec["members"].items():
                 out.setdefault(sym, {"ecosystem": eco, "classification": cls})
+        for sym, spec in self.event_trades.items():
+            out.setdefault(sym, {"ecosystem": spec["ecosystem"], "classification": spec["classification"]})
         return out
 
     @property
+    def event_trades(self) -> dict[str, dict]:
+        return {s: e for s, e in (self.universe.get("event_trades") or {}).items() if e.get("enabled")}
+
+    @property
     def tradable(self) -> list[str]:
-        return sorted(self.members)
+        return sorted(s for s in self.members if s not in self.event_trades)
 
     @property
     def benchmarks(self) -> list[str]:

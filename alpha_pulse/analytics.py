@@ -46,6 +46,12 @@ def performance(store: Store) -> dict:
     losses = [x for x in t if x["pnl"] <= 0]
     gross_loss = -sum(x["pnl"] for x in losses)
     by_eco: dict[str, float] = {}
+    by_sleeve: dict[str, dict] = {}
+    bodies = {r["id"]: r["body"] for r in store.rows("SELECT id,body FROM theses")}
+    for x in t:
+        body = json.loads(bodies.get(x["thesis_id"]) or "{}")
+        name = body.get("sleeve") or ("event_trade" if body.get("kind") == "event_trade" else "core")
+        slot = by_sleeve.setdefault(name, {"n": 0, "pnl": 0.0}); slot["n"] += 1; slot["pnl"] = round(slot["pnl"] + x["pnl"], 2)
     by_reason: dict[str, dict] = {}
     for x in t:
         by_eco[x["ecosystem"]] = round(by_eco.get(x["ecosystem"], 0) + x["pnl"], 2)
@@ -53,7 +59,7 @@ def performance(store: Store) -> dict:
         slot["n"] += 1; slot["pnl"] = round(slot["pnl"] + x["pnl"], 2)
     trade_stats = {"closed": len(t), "win_rate": round(len(wins) / len(t), 3) if t else None, "avg_r": round(float(np.mean([x["r"] for x in t])), 2) if t else None,
                    "profit_factor": round(sum(x["pnl"] for x in wins) / gross_loss, 2) if gross_loss > 0 else None, "net_pnl": round(sum(x["pnl"] for x in t), 2),
-                   "by_ecosystem": by_eco, "by_exit": by_reason}
+                   "by_ecosystem": by_eco, "by_exit": by_reason, "by_sleeve": by_sleeve}
     sh = store.rows("SELECT kind, COUNT(*) n, AVG(ret_1) r1, AVG(ret_3) r3, AVG(ret_5) r5 FROM shadow GROUP BY kind")
     shadow = [{"kind": s["kind"], "n": s["n"], **{k: round(s[k], 4) if s[k] is not None else None for k in ("r1", "r3", "r5")}} for s in sh]
     days = books.get("alpha_pulse", {}).get("days", 0)

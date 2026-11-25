@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import contextlib
 import hmac
+import ipaddress
 import os
 from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
 from mcp.server.fastmcp import FastMCP
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
@@ -53,6 +54,11 @@ def build_mcp(svc: AgentServices) -> FastMCP:
         return svc.submit_evidence(title, url, tickers, published_at, polarity, materiality, agent)
 
     @m.tool()
+    def annotate_evidence_batch(items: list[dict], agent: str = "catalyst-triage") -> dict:
+        """Set polarity (-1..1), materiality (0..1) and a short reason for tier-2 evidence ids. Items need evidence_id, polarity, materiality, reason."""
+        return svc.annotate_evidence_batch(items, agent)
+
+    @m.tool()
     def submit_review(symbol: str, role: str, stance: str, confidence: float, summary: str, evidence_ids: list[str]) -> dict:
         """Record a bull, bear, portfolio, risk, macro, ecosystem or investor_alignment review."""
         return svc.submit_review(symbol, role, stance, confidence, summary, evidence_ids)
@@ -91,7 +97,7 @@ def build_mcp(svc: AgentServices) -> FastMCP:
 
 
 class KillBody(BaseModel):
-    reason: str
+    reason: str = Field(min_length=1, pattern=r"\S")
 
 
 class McpAuth(BaseHTTPMiddleware):
@@ -105,6 +111,48 @@ class McpAuth(BaseHTTPMiddleware):
             if not self.token or not hmac.compare_digest(got, self.token):
                 return JSONResponse({"error": "unauthorized"}, status_code=401)
         return await call_next(request)
+
+
+class SourceFilter(BaseHTTPMiddleware):
+    """Optional allow-list using the address appended by the tunnel."""
+
+    def __init__(self, app, cidr: str):
+        super().__init__(app)
+        self.network = ipaddress.ip_network(cidr)
+
+    async def dispatch(self, request, call_next):
+        if request.url.path.startswith("/mcp"):
+            last = request.headers.get("x-forwarded-for", "").split(",")[-1].strip()
+            try:
+                allowed = ipaddress.ip_address(last) in self.network
+            except ValueError:
+                allowed = False
+            if not allowed:
+                return JSONResponse({"error": "source not allowed"}, status_code=403)
+        return await call_next(request)
+
+
+def create_mcp_app(db: str | None = None) -> FastAPI:
+    """Public-facing app for the tunnel: agent tools only, no dashboard or admin routes."""
+    cfg = load_config()
+    store = Store(db or os.getenv("AP_DB", "data/alpha_pulse.db"))
+    mcp = build_mcp(AgentServices(cfg, store))
+    sub = mcp.streamable_http_app()
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_):
+        async with mcp.session_manager.run():
+            yield
+
+    token = os.getenv("AP_MCP_TOKEN", "")
+    if len(token) < 24 or token == "change-me":
+        raise SystemExit("AP_MCP_TOKEN must be a long random value before the MCP service can start.")
+    app = FastAPI(title="Alpha Pulse MCP", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(McpAuth, token=token)
+    if os.getenv("AP_MCP_ALLOW_CIDR"):
+        app.add_middleware(SourceFilter, cidr=os.environ["AP_MCP_ALLOW_CIDR"])
+    app.mount("/mcp", sub)
+    return app
 
 
 def create_app(db: str | None = None) -> FastAPI:
@@ -129,7 +177,10 @@ def create_app(db: str | None = None) -> FastAPI:
 
     @app.get("/healthz")
     def health():
-        return {"ok": True, "ledger": store.verify()["ok"]}
+        ledger = store.verify()["ok"]
+        if not ledger:      # Audit F18: integrity failure is unhealthy, not a footnote.
+            return JSONResponse({"ok": False, "ledger": False}, status_code=503)
+        return {"ok": True, "ledger": True}
 
     @app.get("/api/state")
     def state():

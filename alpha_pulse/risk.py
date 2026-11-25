@@ -76,7 +76,7 @@ def exposure(state: PortfolioState, key: str) -> dict[str, float]:
 def size_entry(cfg: Config, cand: Candidate, state: PortfolioState, risk: RiskState, ctx: EntryContext) -> tuple[int, dict]:
     """Quantity is computed here. Agents have no input to it except the score."""
     p, nav = cfg.risk["position"], state.nav
-    price = cand.price
+    price = round(cand.price * (1 + cfg.risk["orders"]["entry_slippage_buffer_bps"] / 1e4), 2)   # Audit F13: the limit we will send.
     per_share = max(price - cand.stop, 0.01)
     conviction = min(1.0, max(0.5, (cand.score - 50) / 30))
     class_mult = cfg.risk["classification_size_multiplier"].get(cand.classification, 0.4)

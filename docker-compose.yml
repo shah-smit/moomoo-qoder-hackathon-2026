@@ -25,6 +25,22 @@ services:
       timeout: 5s
       retries: 3
 
+  mcp:
+    <<: *app
+    profiles: [tunnel]                 # Agent tools only. No dashboard, no admin routes, no published port.
+    command: ["python", "-m", "uvicorn", "--factory", "alpha_pulse.server:create_mcp_app", "--host", "0.0.0.0", "--port", "8090"]
+    volumes:
+      - ap-data:/data
+
+  tunnel:
+    image: ngrok/ngrok:3
+    profiles: [tunnel]
+    restart: unless-stopped
+    env_file:
+      - {path: .env.tunnel, required: false}
+    command: ["http", "--url=${NGROK_DOMAIN:-unset.invalid}", "mcp:8090"]
+    depends_on: [mcp]
+
   engine:
     <<: *app
     profiles: [live]                   # Starts only with --profile live.
@@ -35,6 +51,17 @@ services:
       - moomoo-auth:/home/pulse/.moomoo
     depends_on:
       api: {condition: service_healthy}
+
+  autopilot:
+    <<: *app
+    profiles: [live]                   # Unattended triage and committee through the US session.
+    entrypoint: ["python", "qoder/provision.py"]
+    command: ["autopilot"]
+    environment:
+      AP_DB: ${AP_DB:-/data/alpha_pulse.db}
+      QODER_PAT: ${QODER_PAT:-}        # Read from your shell at "up" time; never written to a file.
+    volumes:
+      - ap-data:/data
 
   tools:
     <<: *app

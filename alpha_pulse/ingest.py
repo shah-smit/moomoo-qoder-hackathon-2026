@@ -174,6 +174,13 @@ class Ingestor:
                 report[name] = sum(1 for i in items if add_item(self.cfg, self.store, i, prices))
             except Exception as exc:  # A failed source must never stop the trading loop.
                 report[name] = f"error: {type(exc).__name__}"
+        try:
+            from .research import refresh
+            report["research_context"] = refresh(self.store, getattr(self.market, "gw", None), pause=self.pause)
+        except Exception as exc:
+            report["research_context"] = f"error: {type(exc).__name__}"
+        calendar = self.store.get("earnings_calendar", {})
+        report["earnings_dates_known"] = len([k for k in calendar if not k.startswith("_")])
         self.store.set("ingest_report", {"at": datetime.now(timezone.utc).isoformat(), "sources": report})
         return report
 
@@ -235,13 +242,21 @@ class Ingestor:
         return out
 
     def fetch_moomoo_news(self, spec) -> list[Item]:
-        out = []
+        out, misses = [], 0
         for sym in self.cfg.tradable:
             if self.cfg.members[sym]["classification"] == "etf":
                 continue
             time.sleep(self.pause)
-            data = self.http.get("https://ai-news-search.moomoo.com/news_search", headers={"User-Agent": "moomoo-news-search/0.0.2 (Skill)"},
-                                 params={"keyword": sym, "size": 5, "news_type": 1, "lang": "en", "sort_type": 2}).json()
+            try:
+                data = self.http.get("https://ai-news-search.moomoo.com/news_search", headers={"User-Agent": "moomoo-news-search/0.0.2 (Skill)"},
+                                     params={"keyword": sym, "size": 5, "news_type": 1, "lang": "en", "sort_type": 2}).json()
+                misses = 0
+            except (ValueError, httpx.HTTPError):
+                misses += 1
+                if misses >= 5:         # The service is throttling or down. Try again next run.
+                    break
+                time.sleep(2)
+                continue
             if data.get("code") != 0:
                 continue
             names = [sym.lower(), *ALIASES.get(sym, [])]
@@ -346,7 +361,11 @@ class Ingestor:
 
     def fetch_gdelt(self, spec) -> list[Item]:
         q = '("AI data center" OR "power demand" OR "nuclear" OR "semiconductor" OR "defense contract") sourcelang:english'
-        data = self.http.get("https://api.gdeltproject.org/api/v2/doc/doc", params={"query": q, "mode": "artlist", "format": "json", "maxrecords": 75, "timespan": "24h"}).json()
+        data = self.http.get("https://api.gdeltproject.org/api/v2/doc/doc", params={"query": q, "mode": "artlist", "format": "json", "maxrecords": 75, "timespan": "24h"})
+        try:
+            data = data.json()
+        except ValueError:              # GDELT answers throttled requests in plain text.
+            return []
         return [Item(f"gdelt_{a.get('domain', 'web')}", spec["tier"], a.get("title", ""), a.get("url", ""), _iso(re.sub(r"(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z", r"\1-\2-\3T\4:\5:\6+00:00", a.get("seendate", "")))) for a in data.get("articles", [])]
 
     def fetch_hackernews(self, spec) -> list[Item]:
@@ -355,8 +374,18 @@ class Ingestor:
 
     def fetch_bluesky(self, spec) -> list[Item]:
         session = self.http.post("https://bsky.social/xrpc/com.atproto.server.createSession", json={"identifier": os.environ["BLUESKY_HANDLE"], "password": os.environ["BLUESKY_APP_PASSWORD"]}).json()
-        data = self.http.get("https://bsky.social/xrpc/app.bsky.feed.searchPosts", params={"q": "AI data center stocks", "limit": 50, "sort": "latest"}, headers={"Authorization": f"Bearer {session['accessJwt']}"}).json()
-        return [Item("bluesky", spec["tier"], p["record"].get("text", ""), "", _iso(p["record"].get("createdAt"))) for p in data.get("posts", [])]
+        out, auth = [], {"Authorization": f"Bearer {session['accessJwt']}"}
+        for q in (spec.get("queries") or ["AI data center stocks"])[:12]:
+            time.sleep(self.pause)
+            try:
+                data = self.http.get("https://bsky.social/xrpc/app.bsky.feed.searchPosts", params={"q": q, "limit": min(int(spec.get("posts_per_query", 25)), 100), "sort": "latest"}, headers=auth).json()
+            except (ValueError, httpx.HTTPError):
+                continue
+            for p in data.get("posts", []):
+                rec = p.get("record", {})
+                link = f"https://bsky.app/profile/{p.get('author', {}).get('handle', '')}/post/{p.get('uri', '').rsplit('/', 1)[-1]}"
+                out.append(Item("bluesky", spec["tier"], rec.get("text", ""), link, _iso(rec.get("createdAt"))))
+        return out
 
     def fetch_x(self, spec) -> list[Item]:
         day = datetime.now(timezone.utc).date().isoformat()

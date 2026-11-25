@@ -64,6 +64,31 @@ etf_sleeve:
   min_rsi: 50
   yes_score: 56
 
+# Technical sleeves. A sleeve trades only after passing `alpha-pulse backtest`.
+sleeves:
+  momentum:
+    enabled: true
+    risk_pct: 0.004
+    stop_atr: 2.0
+    max_position_pct: 0.10
+    max_positions: 4
+    max_new_per_day: 2
+    max_sessions: 5
+  mean_reversion:
+    enabled: true
+    risk_pct: 0.003
+    stop_atr: 2.5
+    max_position_pct: 0.08
+    max_positions: 3
+    max_new_per_day: 2
+    max_sessions: 3
+
+sleeve_gate:
+  min_test_trades: 15
+  min_test_sharpe: 0.5
+  min_profit_factor: 1.1
+  max_test_drawdown: 0.06
+
 agents:
   # The CIO may tilt a score by this much. It cannot set size or bypass risk.
   max_positive_adjustment: 10

@@ -63,6 +63,21 @@ class AgentServices:
         eid = add_item(self.cfg, self.store, Item(f"agent_{clean(agent, 24)}", tier, title, url, when, [t.upper() for t in tickers], polarity, materiality), now=self.clock())
         return {"accepted": bool(eid), "evidence_id": eid, "tier_assigned": tier}
 
+    def annotate_evidence_batch(self, items: list[dict], agent: str = "catalyst-triage") -> dict:
+        """Refine direction and importance of news. Source, tier, dates and tickers cannot change."""
+        done, rejected = 0, []
+        for item in items[:40]:
+            row = self.store.one("SELECT tier,suspect,annotated_by FROM evidence WHERE id=?", (str(item.get("evidence_id", "")),))
+            reason = clean(str(item.get("reason", "")), 120)
+            if not row or row["tier"] != 2 or row["suspect"] or row["annotated_by"] or not reason:
+                rejected.append(item.get("evidence_id")); continue
+            polarity = max(-1.0, min(1.0, float(item.get("polarity", 0))))
+            materiality = max(0.0, min(1.0, float(item.get("materiality", 0))))
+            self.store.x("UPDATE evidence SET polarity=?,materiality=?,annotated_by=? WHERE id=?", (polarity, materiality, clean(agent, 40), item["evidence_id"]))
+            self.store.append("evidence_annotation", {"evidence_id": item["evidence_id"], "polarity": polarity, "materiality": materiality, "reason": reason, "agent": clean(agent, 40)}, item["evidence_id"], self._ts())
+            done += 1
+        return {"accepted": done, "rejected": rejected}
+
     def submit_review(self, symbol: str, role: str, stance: str, confidence: float, summary: str, evidence_ids: list[str]) -> dict:
         role, symbol = role.lower(), symbol.upper()
         if role not in ROLES:

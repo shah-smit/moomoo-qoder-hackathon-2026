@@ -52,6 +52,21 @@ ecosystems:
     label: Defensive ETFs
     members: {XLV: etf, XLP: etf, XLU: etf}
 
+# Newly listed names have no price history, so they use fixed rules instead of the signal engine.
+event_trades:
+  ANT:
+    enabled: true
+    ecosystem: foundation_ai
+    classification: speculative
+    first_session: "2026-11-19"
+    last_entry_session: "2026-11-25"
+    wait_minutes_after_first_quote: 60
+    max_position_pct: 0.02
+    stop_pct: 0.12
+    max_sessions: 3
+    market_cap_usd: 1000000000000      # Reported size at the IPO price, for the eligibility check.
+    assumed_daily_value_usd: 1000000000
+
 # Monitored for evidence, never ordered.
 signal_only:
   mlcc_read_through:

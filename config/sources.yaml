@@ -18,7 +18,21 @@ sources:
       - https://www.investing.com/rss/news_25.rss
       - https://feeds.content.dowjones.io/public/rss/mw_topstories
   hackernews: {enabled: true,  tier: 3, cost: free}
-  bluesky:    {enabled: false, tier: 3, env: BLUESKY_HANDLE, cost: free account}
+  bluesky:
+    enabled: true
+    tier: 3
+    env: BLUESKY_HANDLE
+    cost: free account
+    # Searches all public posts. Your login is only needed to use the search API.
+    # Hashtags, cashtags and phrases all work. Keep the list short to avoid rate limits.
+    queries:
+      - "#AIstocks"
+      - "#semiconductors"
+      - "#nuclearenergy"
+      - "$NVDA"
+      - "$ANT"
+      - "AI data center stocks"
+    posts_per_query: 25
   x:
     enabled: false
     tier: 3

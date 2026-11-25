@@ -11,6 +11,7 @@ from .ledger import Store
 from .market import entries_blocked_by_calendar, flatten_due, in_window, is_market_open, session_of, session_phase
 from .models import Candidate, HeldPosition, OrderIntent, PortfolioState, RiskState
 from .risk import EntryContext, evaluate_entry, evaluate_exit, reconcile, size_entry, update_risk_state
+from .strategies import Series, live_candidates, should_exit, stop_for
 from .signals import adv_usd, atr, correlation_to_book, ecosystem_scores, evaluate_symbol, evidence_for, ret
 
 TERMINAL = {"FILLED", "CANCELLED", "FAILED", "LOST"}
@@ -91,22 +92,27 @@ class Engine:
             o = by_id.get(r["broker_id"] or "") or by_ref.get(r["client_ref"])
             age = (self.now - datetime.fromisoformat(r["created_at"])).total_seconds()
             if o is None:
-                if age > timeout:
-                    self.store.x("UPDATE orders SET status='LOST',updated_at=? WHERE client_ref=?", (self.now.isoformat(), r["client_ref"]))
-                    self.log("order_lost", {"client_ref": r["client_ref"]}, r["symbol"])
+                if age > timeout and r["status"] != "UNKNOWN":   # Audit F03: missing is unresolved, not gone.
+                    self.store.x("UPDATE orders SET status='UNKNOWN',updated_at=? WHERE client_ref=?", (self.now.isoformat(), r["client_ref"]))
+                    self.log("order_missing", {"client_ref": r["client_ref"], "action": "held as UNKNOWN; new entries blocked until reconciled"}, r["symbol"])
                 continue
             delta = o.filled_qty - r["filled_qty"]
             if delta > 0:
                 self._apply_fill(r, o, delta)
             status = o.status
-            if status in ("OPEN", "PARTIAL", "UNKNOWN") and age > timeout and r["purpose"] == "entry":
-                try:
-                    self.broker.cancel(o.order_id)
-                except Exception as exc:
-                    self.log("broker_error", {"client_ref": r["client_ref"], "error": type(exc).__name__, "during": "timeout cancel"}, r["symbol"])
-                status = "CANCELLED"
+            if status in ("OPEN", "PARTIAL", "UNKNOWN") and age > timeout and r["purpose"] == "entry" and not self.dry_run:   # Audit F10
+                status = self._request_cancel(r, o.order_id, status, "timeout cancel")
             self.store.x("UPDATE orders SET broker_id=?,status=?,filled_qty=?,avg_fill=?,updated_at=? WHERE client_ref=?",
                          (o.order_id, status, o.filled_qty, o.avg_fill_price, self.now.isoformat(), r["client_ref"]))
+
+    def _request_cancel(self, r: dict, broker_id: str, status: str, during: str) -> str:
+        """Audit F02: only the broker can confirm a cancellation. Until it does, the order stays live and reserved."""
+        try:
+            self.broker.cancel(broker_id)
+            return "CANCEL_PENDING"
+        except Exception as exc:
+            self.log("broker_error", {"client_ref": r["client_ref"], "error": type(exc).__name__, "during": during}, r["symbol"])
+            return status
 
     def _apply_fill(self, r: dict, o, delta: int) -> None:
         ts, px, sym = self.now.isoformat(), o.avg_fill_price, r["symbol"]
@@ -161,23 +167,45 @@ class Engine:
     # ---- kill switch -------------------------------------------------------
     def _kill(self, st: PortfolioState, why: str) -> None:
         self.log("kill_switch", {"reason": why, "drawdown_policy": "cancel working orders, flatten, latch", "dry_run": self.dry_run})
-        for r in [] if self.dry_run else self.store.rows("SELECT * FROM orders WHERE status IN ('OPEN','PENDING','UNKNOWN') AND broker_id IS NOT NULL"):
-            try:
-                self.broker.cancel(r["broker_id"])
-                self.store.x("UPDATE orders SET status='CANCELLED',updated_at=? WHERE client_ref=?", (self.now.isoformat(), r["client_ref"]))
-                st.open_order_symbols.discard(r["symbol"])
-            except Exception as exc:
-                self.log("broker_error", {"client_ref": r["client_ref"], "error": type(exc).__name__, "during": "kill"}, r["symbol"])
+        self._cancel_buys("kill")
         if is_market_open(self.now):
             for sym, h in st.positions.items():
                 self._exit(st, sym, h.qty, "kill", why)
+
+    def _cancel_buys(self, during: str) -> None:
+        """Cancel every working buy, partial ones included. Called on the halt and again on every latched cycle."""
+        if self.dry_run:
+            return
+        for r in self.store.rows("SELECT * FROM orders WHERE side='BUY' AND status IN ('OPEN','PENDING','PARTIAL','UNKNOWN','CANCEL_PENDING') AND broker_id IS NOT NULL"):
+            status = self._request_cancel(r, r["broker_id"], r["status"], during)
+            self.store.x("UPDATE orders SET status=?,updated_at=? WHERE client_ref=?", (status, self.now.isoformat(), r["client_ref"]))
 
     # ---- exits and entries --------------------------------------------------
     def _manage_exits(self, st: PortfolioState, scores: dict[str, Candidate]) -> None:
         ex = self.cfg.strategy["exits"]
         for sym, h in list(st.positions.items()):
             b, q = self.bars.get(sym), self.quotes.get(sym)
-            if not b or not q or not h.stop:
+            event = self.cfg.event_trades.get(sym)
+            if event and q and h.stop:
+                if h.last <= h.stop:
+                    self._exit(st, sym, h.qty, "stop", f"last {h.last} at or below event stop {h.stop}")
+                elif h.sessions_held >= event["max_sessions"]:
+                    self._exit(st, sym, h.qty, "time", f"event trade reached {event['max_sessions']} sessions")
+                continue
+            if not h.stop:
+                continue
+            if h.last <= h.stop:      # Audit F07: a stop needs only the live price, never bars or evidence.
+                self._exit(st, sym, h.qty, "stop", f"last {h.last} at or below stop {h.stop}")
+                continue
+            if not b or not q:
+                continue
+            sleeve = self._sleeve_of(h.thesis_id)
+            if sleeve:
+                series = Series.of(b)
+                if h.last <= h.stop:
+                    self._exit(st, sym, h.qty, "stop", f"{sleeve}: last {h.last} at or below stop {h.stop}")
+                elif why := should_exit(self.cfg, sleeve, series, len(series.c) - 1, h.last, h.sessions_held):
+                    self._exit(st, sym, h.qty, "time" if why == "time" else "thesis", f"{sleeve}: {why} exit")
                 continue
             a = atr(b, self.cfg.strategy["indicators"]["atr_period"])
             if h.r_multiple >= ex["trail_after_r"]:
@@ -290,6 +318,83 @@ class Engine:
                 st.open_buy_value += qty * limit
                 st.pending[c.symbol] = HeldPosition(c.symbol, qty, limit, c.stop, c.ecosystem, c.classification, limit, thesis_id, c.stop)
 
+    def _sleeve_of(self, thesis_id: str) -> str | None:
+        row = self.store.one("SELECT body FROM theses WHERE id=?", (thesis_id,)) if thesis_id else None
+        return json.loads(row["body"]).get("sleeve") if row else None
+
+    def _sleeve_entries(self, st: PortfolioState, risk: RiskState) -> None:
+        gate = self.store.get("strategy_gate", {})
+        if "SPY" not in self.bars:
+            return
+        for sleeve, spec in self.cfg.strategy["sleeves"].items():
+            if not spec["enabled"] or not gate.get(sleeve, {}).get("passed"):
+                continue
+            held = sum(1 for h in st.risk_book.values() if self._sleeve_of(h.thesis_id) == sleeve)
+            tag = f"T-AP{self.session.replace('-', '')}-%"
+            added = sum(1 for r in self.store.rows("SELECT body FROM theses WHERE id LIKE ?", (tag,)) if json.loads(r["body"]).get("sleeve") == sleeve)
+            held = max(0, held - added)    # Today's entries are counted once, against both limits.
+            for score, sym, a in live_candidates(self.cfg, sleeve, self.bars):
+                q, ref = self.quotes.get(sym), self._ref(sym, "entry")
+                if held + added >= spec["max_positions"] or added >= spec["max_new_per_day"]:
+                    break
+                if not q or sym in st.risk_book or ref in st.seen_client_refs or q.last > self.bars[sym].close[-1] + a:
+                    continue            # A move of more than one ATR since the signal is not chased.
+                info, stop = self.cfg.members[sym], stop_for(self.cfg, sleeve, q.last, a)
+                limit = round(q.last * (1 + self.cfg.risk["orders"]["entry_slippage_buffer_bps"] / 1e4), 2)
+                if stop <= 0 or stop >= limit:
+                    continue
+                qty = int(min(st.nav * spec["risk_pct"] * risk.size_multiplier / (limit - stop), st.nav * spec["max_position_pct"] / limit))
+                c = Candidate(sym, info["ecosystem"], info["classification"], "YES", round(score, 3), round(score, 3), {}, [], q.last, round(a, 3), stop, [], f"{sleeve}: stop {stop} or exit rule")
+                ctx = self._context(c, st, q); ctx.evidence_exempt = True
+                intent = OrderIntent(sym, "BUY", qty, limit, "entry", stop, f"T-{ref}", ref, "etf" if info["classification"] == "etf" else "stock")
+                verdict = evaluate_entry(self.cfg, intent, st, risk, ctx)
+                mark = (self.session, sym, sleeve, tuple(verdict.failures))
+                if mark not in self.logged_verdicts:
+                    self.logged_verdicts.add(mark)
+                    self.log("risk_verdict", {"client_ref": ref, "type": "sleeve_entry", "sleeve": sleeve, **verdict.to_dict()}, sym)
+                if not verdict.approved:
+                    continue
+                self.store.x("INSERT OR REPLACE INTO theses VALUES(?,?,?,?,?)", (intent.thesis_id, sym, self.now.isoformat(), "rules", json.dumps({"symbol": sym, "sleeve": sleeve, "score": score, "parts": {}, "stop": stop})))
+                if self._submit(intent, {"thesis_id": intent.thesis_id, "sleeve": sleeve}) or self.dry_run:
+                    st.open_order_symbols.add(sym); st.seen_client_refs.add(ref); st.new_entries_today += 1; st.orders_today += 1; st.open_buy_value += qty * limit
+                    st.pending[sym] = HeldPosition(sym, qty, limit, stop, info["ecosystem"], info["classification"], limit, intent.thesis_id, stop); added += 1
+
+    def _event_entries(self, st: PortfolioState, risk: RiskState) -> None:
+        """Small fixed-rule trades in new listings. Size and stop come from config, never from an agent."""
+        win = self.cfg.strategy["entry_window_et"]
+        for sym, e in self.cfg.event_trades.items():
+            q = self.quotes.get(sym)
+            ref = self._ref(sym, "entry")
+            if not q or not (e["first_session"] <= self.session <= e["last_entry_session"]) or sym in st.risk_book or ref in st.seen_client_refs:
+                continue
+            key = f"event_first_quote:{sym}:{self.session}"
+            first = self.store.get(key)
+            if not first:
+                self.store.set(key, self.now.isoformat())
+                self.log("event_watch", {"symbol": sym, "first_quote": q.last}, sym)
+                continue
+            if (self.now - datetime.fromisoformat(first)).total_seconds() < e["wait_minutes_after_first_quote"] * 60:
+                continue
+            limit = round(q.last * (1 + self.cfg.risk["orders"]["entry_slippage_buffer_bps"] / 1e4), 2)
+            stop = round(q.last * (1 - e["stop_pct"]), 2)
+            qty = int(st.nav * e["max_position_pct"] * risk.size_multiplier / limit)
+            ctx = EntryContext(self.now, q.ts, q.last, 0.0, e["assumed_daily_value_usd"], is_market_open(self.now),
+                               in_window(self.now, win["start"], win["end"]) and not entries_blocked_by_calendar(self.cfg, self.now), 0.0, 30, 0, 0, None, True,
+                               e["ecosystem"], e["classification"], 0, e["market_cap_usd"], True)
+            intent = OrderIntent(sym, "BUY", qty, limit, "entry", stop, f"T-{ref}", ref)
+            verdict = evaluate_entry(self.cfg, intent, st, risk, ctx)
+            mark = (self.session, sym, tuple(verdict.failures))
+            if mark not in self.logged_verdicts:
+                self.logged_verdicts.add(mark)
+                self.log("risk_verdict", {"client_ref": ref, "type": "event_entry", **verdict.to_dict()}, sym)
+            if not verdict.approved:
+                continue
+            body = {"symbol": sym, "kind": "event_trade", "parts": {}, "stop": stop, "invalidation": f"Close position at {stop} or after {e['max_sessions']} sessions."}
+            self.store.x("INSERT OR REPLACE INTO theses VALUES(?,?,?,?,?)", (intent.thesis_id, sym, self.now.isoformat(), "rules", json.dumps(body)))
+            if self._submit(intent, {"thesis_id": intent.thesis_id, "kind": "event_trade"}) or self.dry_run:
+                st.open_order_symbols.add(sym); st.seen_client_refs.add(ref); st.new_entries_today += 1; st.orders_today += 1; st.open_buy_value += qty * limit
+                st.pending[sym] = HeldPosition(sym, qty, limit, stop, e["ecosystem"], e["classification"], limit, intent.thesis_id, stop)
+
     # ---- shadow books --------------------------------------------------------
     def _books(self, nav: float) -> None:
         ts, s = self.now.isoformat(), self.store
@@ -345,6 +450,13 @@ class Engine:
         self.store.set("session", self.session)
         syms = list(dict.fromkeys(self.cfg.benchmarks + self.cfg.tradable))
         self.quotes = self.market.quotes(syms)
+        for sym in self.cfg.event_trades:      # Queried alone: an unlisted symbol must not break the main quote batch.
+            try:
+                q = self.market.quote(sym)
+                if q:
+                    self.quotes[sym] = q
+            except Exception as exc:
+                self.store.set(f"event_quote_error:{sym}", str(exc)[:200])
         self.bars = {s: b for s in syms if (b := self.market.bars(s))}
         if new_day:
             self._new_session()
@@ -365,6 +477,9 @@ class Engine:
         tracked = {r["symbol"] for r in self.store.rows("SELECT symbol FROM positions")}
         issues = [f"{s}: held at broker without a thesis record" for s in live if s not in tracked]
         issues += [f"{r['client_ref']}: unresolved order" for r in self.store.rows("SELECT client_ref FROM orders WHERE status='UNKNOWN'")]
+        integrity = self.store.verify()
+        if not integrity["ok"]:      # Audit F18: a broken ledger blocks new risk; exits and stops still run.
+            issues.append(f"ledger integrity check failed at entry {integrity.get('broken_at')}")
         prior = self._risk()
         risk = update_risk_state(self.cfg, prior, account.nav, new_day)
         stale = [s for s in self.cfg.benchmarks if s not in self.bars or s not in self.quotes or (self.now - self.quotes[s].ts).total_seconds() > self.cfg.risk["data"]["max_quote_age_seconds"]]
@@ -372,14 +487,15 @@ class Engine:
         risk.safe_mode = bool(issues or stale)
         if issues or stale:
             risk.reasons += [f"safe mode: {x}" for x in issues[:3]] + ([f"stale benchmark quotes: {stale}"] if stale else [])
-        if manual and not risk.latched:
+        if manual is not None and not risk.latched:      # Audit F25: the request itself is the signal, not its text.
             risk.latched, risk.level, risk.size_multiplier = True, "HALT", 0.0
-            risk.reasons.append(f"manual kill: {manual}")
+            risk.reasons.append(f"manual kill: {manual or 'no reason given'}")
         if (risk.level, risk.safe_mode) != (prior.level, prior.safe_mode):
             self.log("risk_state", {"from": prior.level, "to": risk.level, "safe_mode": risk.safe_mode, "drawdown": round(risk.drawdown, 5), "daily_pnl": round(risk.daily_pnl_pct, 5), "reasons": risk.reasons})
         if risk.latched and not prior.latched:
             self._kill(st, "; ".join(risk.reasons))
         elif risk.latched and is_market_open(self.now):
+            self._cancel_buys("latched retry")
             for sym, h in st.positions.items():
                 self._exit(st, sym, h.qty, "kill", "latched halt: position still open")
         self.store.set("risk_state_obj", asdict(risk))
@@ -413,6 +529,8 @@ class Engine:
             self._manage_exits(st, {c.symbol: c for c in cands})
             if risk.entries_allowed:
                 self._allocate(cands, st, risk)
+                self._sleeve_entries(st, risk)
+                self._event_entries(st, risk)
             else:
                 for c in cands:
                     if c.label == "YES":

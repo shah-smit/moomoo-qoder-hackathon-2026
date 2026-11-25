@@ -5,19 +5,33 @@ Use this first prompt:
 
 > Read README.md, docs/STRATEGY_AND_RISK.md, agents/roster.yaml and the tests. Do not weaken any test or limit. Propose a plan to (1) add FRED macro ingestion, (2) add Moomoo news and capital-flow evidence through the official moomoo skills, each tagged with source and timestamp, and (3) add tests with recorded fixtures.
 
-## 2. Expose the local MCP server
-Run the stack, create a Tunnel and start a Connector in Cloud Agents, then bind the agents or sessions to it as the Qoder documentation describes. Target `http://api:8080/mcp/` or `http://127.0.0.1:8080/mcp/`, depending on where the connector runs. Store `Bearer <AP_MCP_TOKEN>` in a Vault. Never publish port 8080.
+## 2. Expose only the agent tools
+Cloud Agents call MCP servers from Qoder's cloud, so they cannot reach `127.0.0.1`. The `mcp` service serves agent tools only, and the `tunnel` service gives it a stable HTTPS address. The dashboard and admin routes are never tunnelled.
 
-## 3. Upload skills and create agents
-Import each folder in `skills/`. Save `{"skill-folder":"skill_id"}` to `qoder/skill_ids.json`.
+Put `NGROK_AUTHTOKEN=...` in `.env.tunnel`. In `.env`, set:
+
+```dotenv
+NGROK_DOMAIN=your-name.ngrok-free.app
+ALPHA_PULSE_MCP_URL=https://your-name.ngrok-free.app/mcp/
+QODER_STATE=/data/qoder_ids.json
+```
 
 ```bash
-export QODER_PAT=... ALPHA_PULSE_MCP_URL=...
-python qoder/provision.py models
-export QODER_MODEL_RESEARCH=<lower-cost model> QODER_MODEL_DECISION=<strong model>
-python qoder/provision.py plan
-python qoder/provision.py apply
+docker compose --profile tunnel up -d --no-deps mcp tunnel
 ```
+
+## 3. Create the vault and first agents
+Read your Qoder token without echoing it, then run the commands in the tools container:
+
+```bash
+read -rs QODER_PAT; export QODER_PAT
+Q="docker compose run --rm -e QODER_PAT --entrypoint python tools qoder/provision.py"
+$Q vault
+$Q apply --only bull-analyst,bear-analyst
+$Q apply --only cio
+```
+
+Create a Cloud Environment in Qoder, then put its ID in `.env` as `QODER_ENV_ID`. Test with a read-only prompt before allowing submissions.
 
 ## 4. Schedule
 Create the three Deployments listed under `schedules` in `agents/roster.yaml`. Confirm the cron timezone in the console. Send `outcome_rubric` as the Outcome for the committee run.
@@ -43,3 +57,6 @@ After `export`, prompt Qoder:
 - Give cloud agents read-only Moomoo scopes (`quote:read`, `trade:read`). Moomoo warns that its MCP trading operations can involve real funds, so `trade:write` stays out of agent connections.
 - Start small: `python qoder/provision.py apply --only bull-analyst,bear-analyst`, then `apply --only cio`, which rosters the agents created so far. Add other specialists one at a time.
 - Ask Qoder to publish a read-only dashboard from `data/export`, so judges can see results without your local machine.
+
+## Credit-controlled committee
+Use `provision.py committee --dry-run` first. It spends nothing and shows whether any stock needs a decision. The live command sends a compact evidence packet to the bear, then the bull and the CIO, and stops early on a strong bear objection or at the credit limits. Run it only between 13:00 SGT and the US session cutoff, because decisions are dated by US session.

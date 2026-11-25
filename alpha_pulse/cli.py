@@ -41,6 +41,7 @@ def main(argv=None) -> int:
     o = sub.add_parser("once", help="One live paper cycle"); o.add_argument("--dry-run", action="store_true", help="Evaluate everything, send no orders")
     r = sub.add_parser("run", help="Continuous live paper loop")
     r.add_argument("--interval", type=int, default=120); r.add_argument("--ingest-every", type=int, default=900)
+    sub.add_parser("backtest", help="Test technical sleeves on Moomoo daily history and set the live gate")
     sub.add_parser("ingest", help="Fetch evidence once")
     sub.add_parser("verify", help="Verify the decision ledger")
     sub.add_parser("brief", help="Write the CIO brief")
@@ -65,6 +66,8 @@ def main(argv=None) -> int:
     if a.cmd == "export":
         print(json.dumps(export_bundle(store, a.out), indent=2)); return 0
     if a.cmd == "kill":
+        if not a.reason.strip():
+            print("Give a reason, e.g. kill \"manual stop\"."); return 2
         store.set("manual_kill", a.reason); store.append("manual_kill_request", {"reason": a.reason}); print("Kill requested."); return 0
     if a.cmd == "reset-kill":
         rs = store.get("risk_state_obj", {}); rs.update(latched=False, level="NORMAL", size_multiplier=1.0, peak_nav=0.0)
@@ -78,6 +81,13 @@ def main(argv=None) -> int:
     if a.cmd == "ingest":
         from .ingest import Ingestor
         print(json.dumps(Ingestor(cfg, store, GatewayMarket(gateway()) if os.getenv("AP_SIM_ACCOUNT_ID") else None).run(), indent=2)); return 0
+    if a.cmd == "backtest":
+        from .strategies import evaluate_sleeves
+        market = GatewayMarket(gateway())
+        bars = {s: b for s in dict.fromkeys(cfg.benchmarks + cfg.tradable) if (b := market.bars(s, 369))}
+        report = evaluate_sleeves(cfg, bars)
+        store.set("strategy_gate", report); store.append("strategy_gate", {k: v.get("passed") for k, v in report.items() if isinstance(v, dict) and "passed" in v})
+        print(json.dumps({**report, "symbols_loaded": len(bars), "data_errors": dict(list(market.errors.items())[:3])}, indent=2)); return 0
     if a.cmd == "preflight":
         from .brokers.moomoo import MoomooPaperBroker
         gw = gateway(); br = MoomooPaperBroker(gw)
